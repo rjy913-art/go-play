@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>우리 반 바둑 놀이</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:16px;background:#f5f3ee;color:#24221d;font:16px/1.55 system-ui,sans-serif}main{max-width:740px;margin:auto}h1{margin:0 0 5px;font-size:1.65rem}p{margin:6px 0 12px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}button,select{font:inherit;min-height:44px;padding:7px 12px;border:1px solid #77736b;border-radius:6px;background:white;color:#24221d}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}#end,#count,#deadStart,#dameStart,#fillStart{background:#194a39;color:white;border-color:#194a39}#board{display:block;width:100%;max-width:660px;aspect-ratio:1;touch-action:manipulation;background:#edc789;border:1px solid #a5733c;border-radius:6px;user-select:none}#status{min-height:3em;margin:6px 0}#stats,#score{padding:8px 10px;background:#fff;border:1px solid #cbc4b7;border-radius:6px}#score:empty{display:none}#score{white-space:pre-line}small{display:block;margin:10px 0}button[hidden]{display:none}
+.trays{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0;max-width:660px}.tray{min-width:0;background:#fff;border:1px solid #cbc4b7;border-radius:6px;padding:8px 10px}.tray-stones{display:flex;gap:4px;flex-wrap:wrap;align-items:center;min-height:24px;margin-top:4px}.prisoner{display:inline-block;width:17px;height:17px;border:1px solid #554732;border-radius:50%;flex:none}.prisoner.black{background:#232323}.prisoner.white{background:#fffdf6}#territoryTools[hidden]{display:none}#territoryTools select{max-width:100%}
+</style>
+</head>
+<body><main>
+<h1>우리 반 바둑 놀이</h1><p>한 기기에서 흑과 백이 번갈아 둡니다.</p>
+<div class="row"><label for="size">바둑판</label><select id="size"><option value="9">9×9</option><option value="13">13×13</option><option value="19">19×19</option></select><button id="restart">새 대국</button></div>
+<div id="stats"></div><p id="status" role="status" aria-live="polite"></p>
+<svg id="board" xmlns="http://www.w3.org/2000/svg" aria-label="바둑판"></svg>
+<div class="row"><button id="pass" hidden>한 수 쉬기</button><button id="end">끝</button><button id="deadStart" hidden>죽은 돌 들어내기</button><button id="dameStart" hidden>공배 메우기</button><button id="fillStart" hidden>죽은 돌로 집 메우기</button><button id="count" hidden>집 세기</button><button id="undo">되돌리기</button><button id="resume" hidden>대국 계속하기</button></div>
+<div id="territoryTools" class="row" hidden><label for="territoryMode">빈자리 표시</label><select id="territoryMode"><option value="dame">공배 표시·해제</option><option value="2">백 집으로 표시</option><option value="1">흑 집으로 표시</option><option value="auto">앱의 집 표시로 되돌리기</option></select></div>
+<div class="trays" aria-label="바둑판 밖에 둔 돌"><div class="tray"><strong id="trayBlackLabel"></strong><div id="trayBlack" class="tray-stones" aria-hidden="true"></div></div><div class="tray"><strong id="trayWhiteLabel"></strong><div id="trayWhite" class="tray-stones" aria-hidden="true"></div></div></div>
+<div id="score" role="status"></div>
+<small>공배는 어느 쪽 집도 아닌 빈 자리입니다. 빅이나 죽었는지 확실하지 않은 돌은 선생님과 확인하세요. 덤은 적용하지 않습니다.</small>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const svg=$('board'), ns='http://www.w3.org/2000/svg';
+const BLACK=1, WHITE=2, opponent=c=>3-c, color=c=>c===BLACK?'흑':'백';
+let n, board, turn, counts, ko, phase, dame, manual, owner, filled, left, history;
+function start(size){
+  n=size; board=Array(n*n).fill(0); turn=BLACK; counts=[0,0,0]; ko=null;
+  phase='play'; dame=new Set(); manual=Array(n*n).fill(0); owner=[]; filled=[]; left=[0,0,0]; history=[];
+  show('새 대국입니다. 흑부터 둡니다.');
+}
+function neighbors(i){
+  const x=i%n,y=Math.floor(i/n), out=[];
+  if(x>0)out.push(i-1); if(x<n-1)out.push(i+1);
+  if(y>0)out.push(i-n); if(y<n-1)out.push(i+n);
+  return out;
+}
+function group(b,i){
+  const c=b[i], cells=[i], seen=new Set(cells), liberties=new Set(), borders=new Set();
+  for(let k=0;k<cells.length;k++){
+    for(const j of neighbors(cells[k])){
+      if(b[j]===c&&!seen.has(j)){seen.add(j);cells.push(j);}
+      else if(b[j]!==c){if(b[j]===0)liberties.add(j);else borders.add(b[j]);}
+    }
+  }
+  return {cells,liberties,borders};
+}
+function save(){
+  history.push({board:board.slice(),turn,counts:counts.slice(),ko,phase,dame:[...dame],manual:manual.slice(),owner:owner.slice(),filled:filled.slice(),left:left.slice()});
+}
+function undo(){
+  if(!history.length)return;
+  const s=history.pop(); ({board,turn,counts,ko,phase,manual,owner,filled,left}=s);
+  dame=new Set(s.dame); show('직전 동작을 되돌렸습니다.');
+}
+function play(i){
+  
+  if(board[i]){show('이미 돌이 있는 자리입니다.');return;}
+  const b=board.slice(); b[i]=turn; let captured=0;
+  for(const j of neighbors(i)){
+    if(b[j]!==opponent(turn))continue;
+    const g=group(b,j);
+    if(!g.liberties.size){for(const k of g.cells)b[k]=0; captured+=g.cells.length;}
+  }
+  if(!group(b,i).liberties.size){show(`${color(turn)}이 이 자리에 두면 상대 돌을 잡지 못하고, 놓은 돌의 활로도 없습니다.`);return;}
+  if(b.join('')===ko){show('패입니다. 지금은 바로 되따낼 수 없습니다.');return;}
+  save(); const who=turn; ko=board.join(''); board=b; counts[who]+=captured; turn=opponent(who);
+  show(captured?`${color(who)}이 잡은 돌: ${captured}개.`:'');
+}
+function pass(){
+  if(phase!=='play')return;
+  save(); const who=turn; ko=null; turn=opponent(who);
+  show(`${color(who)}이 한 수 쉬었습니다.`);
+}
+function endGame(){
+  if(phase!=='play')return;
+  if(!board.some(Boolean)){show('돌을 먼저 놓아 주세요.');return;}
+  save();  phase='ended';
+  show('');
+}
+function beginDead(){
+  if(phase!=='ended')return;
+  save(); phase='dead'; show('');
+}
+function computeOwner(b){
+  const out=Array(n*n).fill(0), seen=new Set();
+  for(let i=0;i<b.length;i++){
+    if(b[i]||seen.has(i))continue;
+    const g=group(b,i), c=g.borders.size===1?[...g.borders][0]:0;
+    for(const j of g.cells){seen.add(j);out[j]=dame.has(j)?0:(manual[j]||c);}
+  }
+  return out;
+}
+function beginDame(){
+  if(phase!=='dead')return;
+  save(); phase='dame'; $('territoryMode').value='dame'; owner=computeOwner(board); show('');
+}
+function beginFill(){
+  if(phase!=='dame')return;
+  save(); owner=computeOwner(board); filled=Array(n*n).fill(0); left=counts.slice(); phase='fill'; show('');
+}
+function canFill(empty){
+  return (empty[BLACK]>0&&left[WHITE]>0)||(empty[WHITE]>0&&left[BLACK]>0);
+}
+function finishCounting(){
+  if(phase!=='fill'||canFill(totals().empty))return;
+  save(); phase='done'; show('');
+}
+function totals(){
+  const empty=[0,0,0];
+  for(let i=0;i<board.length;i++)if(!board[i]&&!filled[i]&&owner[i])empty[owner[i]]++;
+  return {empty,black:empty[BLACK]-left[WHITE],white:empty[WHITE]-left[BLACK]};
+}
+function activate(i){
+  if(phase==='play'){
+    play(i);
+  }else if(phase==='dead'&&board[i]){
+    const c=board[i], cells=group(board,i).cells;
+    save();
+    for(const j of cells)board[j]=0;
+    counts[opponent(c)]+=cells.length;
+    show(`${color(c)}돌 ${cells.length}개를 들어냈습니다.`);
+  }else if(phase==='dame'&&!board[i]){
+    save(); const mode=$('territoryMode').value;
+    if(mode==='dame'){
+      if(dame.has(i))dame.delete(i);else {dame.add(i); manual[i]=0;}
+    }else {
+      dame.delete(i); manual[i]=mode==='auto'?0:Number(mode);
+    }
+    owner=computeOwner(board); show('');
+  }else if(phase==='fill'){
+    const c=owner[i];
+    if(!c){show('속이 빈 동그라미가 있는 집을 누르세요.');return;}
+    if(filled[i]){save();filled[i]=0;left[opponent(c)]++;show('메웠던 돌을 뺐습니다.');return;}
+    if(!left[opponent(c)]){show(`${color(c)} 집에 놓을 ${color(c)}돌이 더 없습니다.`);return;}
+    save(); filled[i]=c; left[opponent(c)]--; show('');
+  }
+}
+function element(tag,attrs){const e=document.createElementNS(ns,tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);svg.appendChild(e);return e;}
+function draw(){
+  svg.replaceChildren(); svg.setAttribute('viewBox',`0 0 ${n} ${n}`);
+  for(let k=0;k<n;k++){
+    const u=k+.5;
+    element('line',{x1:.5,y1:u,x2:n-.5,y2:u,stroke:'#624523','stroke-width':.035});
+    element('line',{x1:u,y1:.5,x2:u,y2:n-.5,stroke:'#624523','stroke-width':.035});
+  }
+  const h=n===9?2:3, mid=(n-1)/2, far=n-1-h;
+  const stars=n===19?[h,mid,far].flatMap(y=>[h,mid,far].map(x=>[x,y])):[[h,h],[h,far],[far,h],[far,far],[mid,mid]];
+  for(const [x,y] of stars)element('circle',{cx:x+.5,cy:y+.5,r:.095,fill:'#624523'});
+  for(let i=0;i<board.length;i++){
+    const x=i%n+.5,y=Math.floor(i/n)+.5,c=board[i]||filled[i]||0;
+    if(c){
+      element('circle',{cx:x,cy:y,r:.43,fill:c===BLACK?'#232323':'#fffdf6',stroke:'#554732','stroke-width':.035});
+      if(filled[i])element('circle',{cx:x,cy:y,r:.14,fill:'none',stroke:c===BLACK?'#fff':'#333','stroke-width':.055});
+    }else if(dame.has(i)){
+      element('circle',{cx:x,cy:y,r:.43,fill:'#929292',stroke:'#515151','stroke-width':.035});
+    }else if((phase==='fill'||phase==='done')&&owner[i]){
+      element('circle',{cx:x,cy:y,r:.21,fill:'none',stroke:owner[i]===BLACK?'#252525':'#fffdf6','stroke-width':.085});
+    }
+  }
+}
+function drawTray(id,label,count,stoneClass){
+  $(id+'Label').textContent=`${label} ${count}개`;
+  const tray=$(id); tray.replaceChildren();
+  const shown=Math.min(count,24);
+  for(let i=0;i<shown;i++){
+    const stone=document.createElement('span'); stone.className=`prisoner ${stoneClass}`; tray.appendChild(stone);
+  }
+  if(count>shown){const extra=document.createElement('span');extra.textContent=`+${count-shown}`;tray.appendChild(extra);}
+}
+function show(note){
+  draw();
+  const directions={
+    play:`${color(turn)} 차례입니다.`,
+    ended:'대국이 끝났습니다. ‘죽은 돌 들어내기’를 누르세요.',
+    dead:'서로 죽었다고 합의한 돌을 누르면 이어진 돌까지 바로 들어냅니다. 잘못 들어냈으면 ‘되돌리기’를 누르세요. 다 들어냈으면 ‘공배 메우기’를 누르세요.',
+    dame:'공배가 있으면 눌러 회색 바둑돌로 표시하세요. 표시한 칸을 다시 누르면 취소됩니다. 공배가 없으면 바로 ‘죽은 돌로 집 메우기’를 누르세요. 집 표시를 직접 고치려면 아래 메뉴에서 흑 집이나 백 집을 선택한 뒤 빈자리를 누르세요.',
+    fill:'속이 빈 동그라미를 눌러 판 밖에 있는 돌로 집을 한 칸씩 메우세요. 백돌은 백 집에, 흑돌은 흑 집에 놓습니다. 메운 칸을 다시 누르면 돌이 판 밖으로 돌아갑니다.',
+    done:'집 계산이 끝났습니다.'
+  };
+  $('status').textContent=[note,directions[phase]].filter(Boolean).join(' ');
+  $('stats').hidden=phase!=='play';
+  $('stats').textContent=`흑이 걷어낸 백돌: ${counts[BLACK]}개 · 백이 걷어낸 흑돌: ${counts[WHITE]}개`;
+  const trayCounts=phase==='fill'||phase==='done'?left:counts;
+  drawTray('trayBlack','흑이 딴 백돌',trayCounts[BLACK],'white');
+  drawTray('trayWhite','백이 딴 흑돌',trayCounts[WHITE],'black');
+  $('territoryTools').hidden=phase!=='dame';
+  $('pass').hidden=phase!=='play';
+  $('end').hidden=phase!=='play';
+  $('deadStart').hidden=phase!=='ended'; $('dameStart').hidden=phase!=='dead';
+  $('fillStart').hidden=phase!=='dame'; $('count').hidden=phase!=='fill';
+  $('resume').hidden=phase!=='ended'; $('undo').disabled=!history.length;
+  $('score').textContent='';
+  if(phase==='fill'){
+    const {empty}=totals(), more=canFill(empty);
+    $('count').disabled=more;
+    $('score').textContent=more?'놓을 수 있는 돌을 직접 메우면 ‘집 세기’를 누를 수 있습니다.':(left[WHITE]||left[BLACK])?'놓을 자리가 없어 남은 돌은 같은 색의 집 수에서 뺍니다. 이제 ‘집 세기’를 누르세요.':'이제 ‘집 세기’를 누르세요.';
+  }else if(phase==='done'){
+    const {black,white}=totals();
+    $('score').textContent=`최종 집 수: 백 ${white}집 · 흑 ${black}집`;
+  }
+
+}
+svg.addEventListener('click',e=>{
+  const matrix=svg.getScreenCTM();if(!matrix)return;
+  const point=svg.createSVGPoint();point.x=e.clientX;point.y=e.clientY;
+  const local=point.matrixTransform(matrix.inverse()),x=Math.floor(local.x),y=Math.floor(local.y);
+  if(x>=0&&x<n&&y>=0&&y<n)activate(y*n+x);
+});
+$('size').addEventListener('change',()=>{
+  const size=Number($('size').value);
+  if(history.length&&!window.confirm('판 크기를 바꾸면 진행 중인 대국이 초기화됩니다. 바꿀까요?')){$('size').value=String(n);return;}
+  start(size);
+});
+$('restart').addEventListener('click',()=>{if(!history.length||window.confirm('현재 대국을 지우고 새로 시작할까요?'))start(n);});
+$('pass').addEventListener('click',pass);
+$('end').addEventListener('click',endGame);
+$('deadStart').addEventListener('click',beginDead);
+$('dameStart').addEventListener('click',beginDame);
+$('fillStart').addEventListener('click',beginFill);
+$('count').addEventListener('click',finishCounting);
+$('undo').addEventListener('click',undo);
+$('resume').addEventListener('click',()=>{if(phase!=='ended')return;save();phase='play';show('대국을 계속합니다.');});
+start(9);
+</script></body></html>
